@@ -1,15 +1,17 @@
 """
 H&M Odds and Leans
 Private Streamlit app for historical H2H Over/Under leans.
+v0.3 – Daily updates + selectable date ranges
 """
 
 import streamlit as st
 import pandas as pd
-from datetime import datetime
+from datetime import datetime, date, timedelta
 from utils.calculator import calculate_lean, LeanResult
 from utils.data_store import (
     get_override, set_override, log_prediction,
-    get_prediction_log, update_prediction_result
+    get_prediction_log, update_prediction_result,
+    get_meta, set_last_slate_update, set_last_full_refresh
 )
 from utils.scrapers import get_todays_mlb_slate
 
@@ -54,6 +56,13 @@ st.markdown("""
     .metric-label { color: #8888a0; font-size: 0.85rem; }
     .stButton>button { border-radius: 8px; font-weight: 600; }
     div[data-testid="stMetricValue"] { font-size: 1.3rem; }
+    .update-badge {
+        background: #1e3a5f;
+        color: #7ec8ff;
+        padding: 0.25rem 0.6rem;
+        border-radius: 6px;
+        font-size: 0.8rem;
+    }
 </style>
 """, unsafe_allow_html=True)
 
@@ -85,6 +94,22 @@ if not check_password():
 
 
 # ------------------------------------------------------------------
+# Daily update helper
+# ------------------------------------------------------------------
+def show_update_status():
+    meta = get_meta()
+    last = meta.get("last_slate_update")
+    if last:
+        try:
+            dt = datetime.fromisoformat(last)
+            st.caption(f"Last slate refresh: {dt.strftime('%Y-%m-%d %H:%M')} UTC")
+        except Exception:
+            st.caption("Last slate refresh: unknown")
+    else:
+        st.caption("Slate has not been refreshed yet today")
+
+
+# ------------------------------------------------------------------
 # Sidebar
 # ------------------------------------------------------------------
 with st.sidebar:
@@ -96,7 +121,13 @@ with st.sidebar:
         label_visibility="collapsed",
     )
     st.divider()
-    st.caption("v0.2 • Private")
+    show_update_status()
+    if st.button("🔄 Refresh Slate Now", use_container_width=True):
+        set_last_slate_update()
+        st.success("Slate refresh timestamp updated")
+        st.rerun()
+    st.divider()
+    st.caption("v0.3 • Private")
     st.caption("Same home/away only • Current + last 5 seasons")
 
 
@@ -158,6 +189,15 @@ if page == "Tonight's Slate":
     st.markdown('<div class="main-header">Tonight\'s Slate</div>', unsafe_allow_html=True)
     st.markdown('<div class="sub-header">Automatic H2H leans for today’s games</div>', unsafe_allow_html=True)
 
+    # Daily update indicator
+    col_a, col_b = st.columns([3, 1])
+    with col_a:
+        show_update_status()
+    with col_b:
+        if st.button("Refresh Now"):
+            set_last_slate_update()
+            st.rerun()
+
     slate = get_todays_mlb_slate()
     if not slate:
         st.info("No games loaded.")
@@ -173,10 +213,12 @@ elif page == "Batch View":
     st.markdown('<div class="main-header">Batch View</div>', unsafe_allow_html=True)
     st.markdown('<div class="sub-header">Run leans on multiple games at once</div>', unsafe_allow_html=True)
 
+    show_update_status()
     slate = get_todays_mlb_slate()
     if slate:
         st.write("Click the button below to calculate leans for the entire current slate.")
         if st.button("Run Full Slate", type="primary"):
+            set_last_slate_update()
             rows = []
             for game in slate:
                 result = run_matchup(game["away"], game["home"], game["line"])
@@ -192,8 +234,6 @@ elif page == "Batch View":
                 })
             df = pd.DataFrame(rows)
             st.dataframe(df, use_container_width=True, hide_index=True)
-
-            # Color lean column conceptually
             st.success(f"Processed {len(rows)} games. Results also logged for learning.")
     else:
         st.info("No slate available.")
@@ -246,19 +286,45 @@ elif page == "Admin Panel":
                 st.error("Could not parse totals – use numbers separated by commas")
 
     st.divider()
-    st.subheader("Quick load known matchups")
-    st.caption("These were pre-loaded from verified Baseball-Reference data.")
+    st.subheader("Daily / Full Refresh")
+    if st.button("Mark Full Daily Refresh Complete"):
+        set_last_full_refresh()
+        set_last_slate_update()
+        st.success("Daily refresh timestamps updated")
 
 elif page == "Prediction History":
     st.markdown('<div class="main-header">Prediction History</div>', unsafe_allow_html=True)
-    st.markdown('<div class="sub-header">Logged leans – foundation for the learning layer</div>', unsafe_allow_html=True)
+    st.markdown('<div class="sub-header">Logged leans – filter by date range</div>', unsafe_allow_html=True)
 
-    log = get_prediction_log()
+    # Date range selector
+    today = date.today()
+    col1, col2, col3 = st.columns([2, 2, 1])
+    with col1:
+        start_date = st.date_input("From", value=today - timedelta(days=14), max_value=today)
+    with col2:
+        end_date = st.date_input("To", value=today, max_value=today)
+    with col3:
+        st.write("")
+        st.write("")
+        apply_filter = st.button("Apply Filter", type="primary")
+
+    if start_date > end_date:
+        st.error("Start date must be before or equal to end date")
+        st.stop()
+
+    log = get_prediction_log(start_date=start_date, end_date=end_date)
+
     if not log:
-        st.info("No predictions logged yet. Run some matchups first.")
+        st.info(f"No predictions found between {start_date} and {end_date}.")
     else:
         df = pd.DataFrame(log)
+        # Reorder columns for readability
+        preferred = ["id", "date", "timestamp", "matchup", "line", "n", "avg_total",
+                     "over_pct", "under_pct", "lean", "actual_total", "correct"]
+        cols = [c for c in preferred if c in df.columns] + [c for c in df.columns if c not in preferred]
+        df = df[cols]
         st.dataframe(df, use_container_width=True, hide_index=True)
+        st.caption(f"Showing {len(df)} prediction(s) from {start_date} to {end_date}")
 
         st.divider()
         st.subheader("Mark Actual Result (for learning)")
