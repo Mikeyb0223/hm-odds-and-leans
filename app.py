@@ -1,12 +1,32 @@
 """
 H&M Odds and Leans
 Private Streamlit app for historical H2H Over/Under leans.
-v0.3 – Daily updates + selectable date ranges
+v0.3.2 – Fixed ImportError on Streamlit Cloud
 """
+
+import sys
+from pathlib import Path
+
+# Force the project root onto sys.path (fixes ImportError on Streamlit Cloud)
+ROOT = Path(__file__).parent.resolve()
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 
 import streamlit as st
 import pandas as pd
 from datetime import datetime, date, timedelta
+
+# ------------------------------------------------------------------
+# Page config MUST be the first Streamlit command
+# ------------------------------------------------------------------
+st.set_page_config(
+    page_title="H&M Odds and Leans",
+    page_icon="📊",
+    layout="wide",
+    initial_sidebar_state="expanded",
+)
+
+# Local imports (now safe)
 from utils.calculator import calculate_lean, LeanResult
 from utils.data_store import (
     get_override, set_override, log_prediction,
@@ -16,15 +36,8 @@ from utils.data_store import (
 from utils.scrapers import get_todays_mlb_slate
 
 # ------------------------------------------------------------------
-# Page config & modern styling
+# Modern styling
 # ------------------------------------------------------------------
-st.set_page_config(
-    page_title="H&M Odds and Leans",
-    page_icon="📊",
-    layout="wide",
-    initial_sidebar_state="expanded",
-)
-
 st.markdown("""
 <style>
     .stApp {
@@ -56,13 +69,6 @@ st.markdown("""
     .metric-label { color: #8888a0; font-size: 0.85rem; }
     .stButton>button { border-radius: 8px; font-weight: 600; }
     div[data-testid="stMetricValue"] { font-size: 1.3rem; }
-    .update-badge {
-        background: #1e3a5f;
-        color: #7ec8ff;
-        padding: 0.25rem 0.6rem;
-        border-radius: 6px;
-        font-size: 0.8rem;
-    }
 </style>
 """, unsafe_allow_html=True)
 
@@ -72,9 +78,14 @@ st.markdown("""
 # ------------------------------------------------------------------
 def check_password() -> bool:
     def password_entered():
-        if st.session_state["password"] == st.secrets.get("APP_PASSWORD", "demo"):
+        try:
+            correct = st.secrets.get("APP_PASSWORD", "demo")
+        except Exception:
+            correct = "demo"
+        if st.session_state.get("password") == correct:
             st.session_state["authenticated"] = True
-            del st.session_state["password"]
+            if "password" in st.session_state:
+                del st.session_state["password"]
         else:
             st.session_state["authenticated"] = False
 
@@ -97,16 +108,16 @@ if not check_password():
 # Daily update helper
 # ------------------------------------------------------------------
 def show_update_status():
-    meta = get_meta()
-    last = meta.get("last_slate_update")
-    if last:
-        try:
+    try:
+        meta = get_meta()
+        last = meta.get("last_slate_update")
+        if last:
             dt = datetime.fromisoformat(last)
             st.caption(f"Last slate refresh: {dt.strftime('%Y-%m-%d %H:%M')} UTC")
-        except Exception:
-            st.caption("Last slate refresh: unknown")
-    else:
-        st.caption("Slate has not been refreshed yet today")
+        else:
+            st.caption("Slate has not been refreshed yet today")
+    except Exception:
+        st.caption("Update status unavailable")
 
 
 # ------------------------------------------------------------------
@@ -123,11 +134,14 @@ with st.sidebar:
     st.divider()
     show_update_status()
     if st.button("🔄 Refresh Slate Now", use_container_width=True):
-        set_last_slate_update()
-        st.success("Slate refresh timestamp updated")
+        try:
+            set_last_slate_update()
+            st.success("Slate refresh timestamp updated")
+        except Exception:
+            st.warning("Could not write update timestamp (Cloud read-only)")
         st.rerun()
     st.divider()
-    st.caption("v0.3 • Private")
+    st.caption("v0.3.2 • Private")
     st.caption("Same home/away only • Current + last 5 seasons")
 
 
@@ -161,7 +175,10 @@ def render_lean(result: LeanResult):
 
 def run_matchup(away: str, home: str, line: float) -> LeanResult:
     matchup_key = f"{away.strip()}@{home.strip()}".lower()
-    override = get_override(matchup_key)
+    try:
+        override = get_override(matchup_key)
+    except Exception:
+        override = None
     totals = override if override else []
     result = calculate_lean(
         matchup=f"{away} @ {home}",
@@ -170,15 +187,18 @@ def run_matchup(away: str, home: str, line: float) -> LeanResult:
         current_line=line,
         historical_totals=totals,
     )
-    log_prediction(
-        matchup=result.matchup,
-        line=result.current_line,
-        over_pct=result.over_pct,
-        under_pct=result.under_pct,
-        lean=result.lean,
-        n=result.n,
-        avg_total=result.avg_total,
-    )
+    try:
+        log_prediction(
+            matchup=result.matchup,
+            line=result.current_line,
+            over_pct=result.over_pct,
+            under_pct=result.under_pct,
+            lean=result.lean,
+            n=result.n,
+            avg_total=result.avg_total,
+        )
+    except Exception:
+        pass
     return result
 
 
@@ -189,16 +209,22 @@ if page == "Tonight's Slate":
     st.markdown('<div class="main-header">Tonight\'s Slate</div>', unsafe_allow_html=True)
     st.markdown('<div class="sub-header">Automatic H2H leans for today’s games</div>', unsafe_allow_html=True)
 
-    # Daily update indicator
     col_a, col_b = st.columns([3, 1])
     with col_a:
         show_update_status()
     with col_b:
         if st.button("Refresh Now"):
-            set_last_slate_update()
+            try:
+                set_last_slate_update()
+            except Exception:
+                pass
             st.rerun()
 
-    slate = get_todays_mlb_slate()
+    try:
+        slate = get_todays_mlb_slate()
+    except Exception:
+        slate = []
+
     if not slate:
         st.info("No games loaded.")
     else:
@@ -214,11 +240,18 @@ elif page == "Batch View":
     st.markdown('<div class="sub-header">Run leans on multiple games at once</div>', unsafe_allow_html=True)
 
     show_update_status()
-    slate = get_todays_mlb_slate()
+    try:
+        slate = get_todays_mlb_slate()
+    except Exception:
+        slate = []
+
     if slate:
         st.write("Click the button below to calculate leans for the entire current slate.")
         if st.button("Run Full Slate", type="primary"):
-            set_last_slate_update()
+            try:
+                set_last_slate_update()
+            except Exception:
+                pass
             rows = []
             for game in slate:
                 result = run_matchup(game["away"], game["home"], game["line"])
@@ -263,8 +296,13 @@ elif page == "Single Matchup":
 elif page == "Admin Panel":
     st.markdown('<div class="main-header">Admin Panel</div>', unsafe_allow_html=True)
 
+    try:
+        admin_correct = st.secrets.get("ADMIN_PASSWORD", "admin")
+    except Exception:
+        admin_correct = "admin"
+
     admin_pw = st.text_input("Admin Password", type="password", key="admin_pw")
-    if admin_pw != st.secrets.get("ADMIN_PASSWORD", "admin"):
+    if admin_pw != admin_correct:
         st.warning("Enter admin password to continue")
         st.stop()
 
@@ -280,23 +318,28 @@ elif page == "Admin Panel":
         if submitted and m_key and totals_str:
             try:
                 totals = [float(x.strip()) for x in totals_str.split(",") if x.strip()]
-                set_override(m_key.strip().lower(), totals, note)
-                st.success(f"Saved {len(totals)} totals for {m_key}")
+                ok = set_override(m_key.strip().lower(), totals, note)
+                if ok:
+                    st.success(f"Saved {len(totals)} totals for {m_key}")
+                else:
+                    st.warning("Could not write to disk (Streamlit Cloud is mostly read-only). Data will not persist after restart.")
             except ValueError:
                 st.error("Could not parse totals – use numbers separated by commas")
 
     st.divider()
     st.subheader("Daily / Full Refresh")
     if st.button("Mark Full Daily Refresh Complete"):
-        set_last_full_refresh()
-        set_last_slate_update()
-        st.success("Daily refresh timestamps updated")
+        try:
+            set_last_full_refresh()
+            set_last_slate_update()
+            st.success("Daily refresh timestamps updated")
+        except Exception:
+            st.warning("Could not write timestamps")
 
 elif page == "Prediction History":
     st.markdown('<div class="main-header">Prediction History</div>', unsafe_allow_html=True)
     st.markdown('<div class="sub-header">Logged leans – filter by date range</div>', unsafe_allow_html=True)
 
-    # Date range selector
     today = date.today()
     col1, col2, col3 = st.columns([2, 2, 1])
     with col1:
@@ -312,13 +355,15 @@ elif page == "Prediction History":
         st.error("Start date must be before or equal to end date")
         st.stop()
 
-    log = get_prediction_log(start_date=start_date, end_date=end_date)
+    try:
+        log = get_prediction_log(start_date=start_date, end_date=end_date)
+    except Exception:
+        log = []
 
     if not log:
         st.info(f"No predictions found between {start_date} and {end_date}.")
     else:
         df = pd.DataFrame(log)
-        # Reorder columns for readability
         preferred = ["id", "date", "timestamp", "matchup", "line", "n", "avg_total",
                      "over_pct", "under_pct", "lean", "actual_total", "correct"]
         cols = [c for c in preferred if c in df.columns] + [c for c in df.columns if c not in preferred]
@@ -334,12 +379,15 @@ elif page == "Prediction History":
             pred_id = st.number_input("Prediction ID", min_value=1, step=1)
             actual = st.number_input("Actual Total Runs/Points", min_value=0.0, step=0.5)
             if st.form_submit_button("Save Actual Result"):
-                ok = update_prediction_result(int(pred_id), float(actual))
-                if ok:
-                    st.success(f"Updated prediction #{pred_id} with actual total {actual}")
-                    st.rerun()
-                else:
-                    st.error("Prediction ID not found")
+                try:
+                    ok = update_prediction_result(int(pred_id), float(actual))
+                    if ok:
+                        st.success(f"Updated prediction #{pred_id} with actual total {actual}")
+                        st.rerun()
+                    else:
+                        st.error("Prediction ID not found or could not write")
+                except Exception as e:
+                    st.error(f"Error: {e}")
 
 
 # Footer disclaimer
