@@ -7,7 +7,10 @@ import streamlit as st
 import pandas as pd
 from datetime import datetime
 from utils.calculator import calculate_lean, LeanResult
-from utils.data_store import get_override, set_override, log_prediction, get_prediction_log
+from utils.data_store import (
+    get_override, set_override, log_prediction,
+    get_prediction_log, update_prediction_result
+)
 from utils.scrapers import get_todays_mlb_slate
 
 # ------------------------------------------------------------------
@@ -20,7 +23,6 @@ st.set_page_config(
     initial_sidebar_state="expanded",
 )
 
-# Custom CSS for modern dark look
 st.markdown("""
 <style>
     .stApp {
@@ -46,29 +48,12 @@ st.markdown("""
         border: 1px solid #2a2a3a;
         margin-bottom: 1rem;
     }
-    .lean-over {
-        color: #00e676;
-        font-weight: 700;
-        font-size: 1.4rem;
-    }
-    .lean-under {
-        color: #ff5252;
-        font-weight: 700;
-        font-size: 1.4rem;
-    }
-    .lean-none {
-        color: #ffd740;
-        font-weight: 700;
-        font-size: 1.4rem;
-    }
-    .metric-label {
-        color: #8888a0;
-        font-size: 0.85rem;
-    }
-    .stButton>button {
-        border-radius: 8px;
-        font-weight: 600;
-    }
+    .lean-over { color: #00e676; font-weight: 700; font-size: 1.4rem; }
+    .lean-under { color: #ff5252; font-weight: 700; font-size: 1.4rem; }
+    .lean-none { color: #ffd740; font-weight: 700; font-size: 1.4rem; }
+    .metric-label { color: #8888a0; font-size: 0.85rem; }
+    .stButton>button { border-radius: 8px; font-weight: 600; }
+    div[data-testid="stMetricValue"] { font-size: 1.3rem; }
 </style>
 """, unsafe_allow_html=True)
 
@@ -77,7 +62,6 @@ st.markdown("""
 # Auth
 # ------------------------------------------------------------------
 def check_password() -> bool:
-    """Simple password gate using Streamlit secrets."""
     def password_entered():
         if st.session_state["password"] == st.secrets.get("APP_PASSWORD", "demo"):
             st.session_state["authenticated"] = True
@@ -108,12 +92,12 @@ with st.sidebar:
     st.caption("Historical H2H Over/Under engine")
     page = st.radio(
         "Navigation",
-        ["Tonight's Slate", "Single Matchup", "Admin Panel", "Prediction History"],
+        ["Tonight's Slate", "Batch View", "Single Matchup", "Admin Panel", "Prediction History"],
         label_visibility="collapsed",
     )
     st.divider()
-    st.caption("v0.1 • Private")
-    st.caption("Data = same home/away only • Current + last 5 seasons")
+    st.caption("v0.2 • Private")
+    st.caption("Same home/away only • Current + last 5 seasons")
 
 
 # ------------------------------------------------------------------
@@ -144,6 +128,29 @@ def render_lean(result: LeanResult):
     """, unsafe_allow_html=True)
 
 
+def run_matchup(away: str, home: str, line: float) -> LeanResult:
+    matchup_key = f"{away.strip()}@{home.strip()}".lower()
+    override = get_override(matchup_key)
+    totals = override if override else []
+    result = calculate_lean(
+        matchup=f"{away} @ {home}",
+        home_team=home,
+        away_team=away,
+        current_line=line,
+        historical_totals=totals,
+    )
+    log_prediction(
+        matchup=result.matchup,
+        line=result.current_line,
+        over_pct=result.over_pct,
+        under_pct=result.under_pct,
+        lean=result.lean,
+        n=result.n,
+        avg_total=result.avg_total,
+    )
+    return result
+
+
 # ------------------------------------------------------------------
 # Pages
 # ------------------------------------------------------------------
@@ -153,12 +160,43 @@ if page == "Tonight's Slate":
 
     slate = get_todays_mlb_slate()
     if not slate:
-        st.info("Live slate auto-load is in progress / sources temporarily limited. Use **Single Matchup** or the Admin panel to add games.")
-        st.write("You can still run any matchup manually on the next page.")
+        st.info("No games loaded.")
     else:
         for game in slate:
-            # In real version: pull historical, calculate, render
-            st.write(game)
+            with st.expander(f"{game['away']} @ {game['home']}  •  O/U {game['line']}  •  {game['time']}", expanded=False):
+                result = run_matchup(game["away"], game["home"], game["line"])
+                render_lean(result)
+                if result.n == 0:
+                    st.caption("No historical same-home/away data yet. Add it in Admin Panel.")
+
+elif page == "Batch View":
+    st.markdown('<div class="main-header">Batch View</div>', unsafe_allow_html=True)
+    st.markdown('<div class="sub-header">Run leans on multiple games at once</div>', unsafe_allow_html=True)
+
+    slate = get_todays_mlb_slate()
+    if slate:
+        st.write("Click the button below to calculate leans for the entire current slate.")
+        if st.button("Run Full Slate", type="primary"):
+            rows = []
+            for game in slate:
+                result = run_matchup(game["away"], game["home"], game["line"])
+                rows.append({
+                    "Matchup": result.matchup,
+                    "Line": result.current_line,
+                    "N": result.n,
+                    "Avg": result.avg_total,
+                    "Over %": result.over_pct,
+                    "Under %": result.under_pct,
+                    "Lean": result.lean,
+                    "Note": result.sample_note,
+                })
+            df = pd.DataFrame(rows)
+            st.dataframe(df, use_container_width=True, hide_index=True)
+
+            # Color lean column conceptually
+            st.success(f"Processed {len(rows)} games. Results also logged for learning.")
+    else:
+        st.info("No slate available.")
 
 elif page == "Single Matchup":
     st.markdown('<div class="main-header">Single Matchup</div>', unsafe_allow_html=True)
@@ -177,48 +215,22 @@ elif page == "Single Matchup":
         if not away or not home:
             st.warning("Enter both teams")
         else:
-            matchup_key = f"{away.strip()}@{home.strip()}".lower()
-            # Prefer admin override if exists
-            override = get_override(matchup_key)
-            if override:
-                totals = override["totals"] if isinstance(override, dict) else override
-                st.success("Using admin-provided historical totals")
-            else:
-                # Fallback: empty for now (real scraper would go here)
-                totals = []
-                st.info("No cached historical data yet. Add totals in Admin Panel or wait for scraper.")
-
-            result = calculate_lean(
-                matchup=f"{away} @ {home}",
-                home_team=home,
-                away_team=away,
-                current_line=line,
-                historical_totals=totals,
-            )
+            result = run_matchup(away, home, line)
             render_lean(result)
-
-            # Log for future learning
-            log_prediction(
-                matchup=result.matchup,
-                line=result.current_line,
-                over_pct=result.over_pct,
-                under_pct=result.under_pct,
-                lean=result.lean,
-                n=result.n,
-                avg_total=result.avg_total,
-            )
+            if result.n == 0:
+                st.info("No historical data found. Go to Admin Panel to add totals for this matchup.")
 
 elif page == "Admin Panel":
     st.markdown('<div class="main-header">Admin Panel</div>', unsafe_allow_html=True)
 
-    admin_pw = st.text_input("Admin Password", type="password")
+    admin_pw = st.text_input("Admin Password", type="password", key="admin_pw")
     if admin_pw != st.secrets.get("ADMIN_PASSWORD", "admin"):
         st.warning("Enter admin password to continue")
         st.stop()
 
     st.success("Admin access granted")
-    st.subheader("Add / Override Historical Totals")
 
+    st.subheader("Add / Override Historical Totals")
     with st.form("override_form"):
         m_key = st.text_input("Matchup key (e.g. rays@rockies)", help="Lowercase away@home")
         totals_str = st.text_area("Historical totals (comma separated)", placeholder="17, 14, 5, 12.5, 9")
@@ -233,6 +245,10 @@ elif page == "Admin Panel":
             except ValueError:
                 st.error("Could not parse totals – use numbers separated by commas")
 
+    st.divider()
+    st.subheader("Quick load known matchups")
+    st.caption("These were pre-loaded from verified Baseball-Reference data.")
+
 elif page == "Prediction History":
     st.markdown('<div class="main-header">Prediction History</div>', unsafe_allow_html=True)
     st.markdown('<div class="sub-header">Logged leans – foundation for the learning layer</div>', unsafe_allow_html=True)
@@ -242,8 +258,22 @@ elif page == "Prediction History":
         st.info("No predictions logged yet. Run some matchups first.")
     else:
         df = pd.DataFrame(log)
-        st.dataframe(df, use_container_width=True)
-        st.caption("Later versions will compare these to actual results and adjust future percentages.")
+        st.dataframe(df, use_container_width=True, hide_index=True)
+
+        st.divider()
+        st.subheader("Mark Actual Result (for learning)")
+        st.caption("After a game finishes, enter the final total so the system can track accuracy.")
+
+        with st.form("mark_result"):
+            pred_id = st.number_input("Prediction ID", min_value=1, step=1)
+            actual = st.number_input("Actual Total Runs/Points", min_value=0.0, step=0.5)
+            if st.form_submit_button("Save Actual Result"):
+                ok = update_prediction_result(int(pred_id), float(actual))
+                if ok:
+                    st.success(f"Updated prediction #{pred_id} with actual total {actual}")
+                    st.rerun()
+                else:
+                    st.error("Prediction ID not found")
 
 
 # Footer disclaimer

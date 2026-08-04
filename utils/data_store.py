@@ -26,7 +26,12 @@ def get_override(matchup_key: str) -> Optional[List[float]]:
     """Return list of totals if admin has overridden this matchup."""
     _ensure_files()
     data = json.loads(HISTORICAL_FILE.read_text())
-    return data.get(matchup_key)
+    entry = data.get(matchup_key)
+    if entry is None:
+        return None
+    if isinstance(entry, dict):
+        return entry.get("totals")
+    return entry
 
 
 def set_override(matchup_key: str, totals: List[float], note: str = "") -> None:
@@ -53,6 +58,7 @@ def log_prediction(
     _ensure_files()
     log = json.loads(PREDICTIONS_FILE.read_text())
     log.append({
+        "id": len(log) + 1,
         "timestamp": datetime.utcnow().isoformat(),
         "matchup": matchup,
         "line": line,
@@ -61,7 +67,7 @@ def log_prediction(
         "lean": lean,
         "n": n,
         "avg_total": avg_total,
-        "actual_total": None,  # filled later by admin or scraper
+        "actual_total": None,
         "correct": None,
     })
     PREDICTIONS_FILE.write_text(json.dumps(log, indent=2))
@@ -70,3 +76,23 @@ def log_prediction(
 def get_prediction_log() -> List[Dict[str, Any]]:
     _ensure_files()
     return json.loads(PREDICTIONS_FILE.read_text())
+
+
+def update_prediction_result(pred_id: int, actual_total: float) -> bool:
+    """Mark the actual final total for a logged prediction and set correct flag."""
+    _ensure_files()
+    log = json.loads(PREDICTIONS_FILE.read_text())
+    for entry in log:
+        if entry.get("id") == pred_id:
+            entry["actual_total"] = actual_total
+            line = entry.get("line", 0)
+            lean = entry.get("lean", "")
+            if lean == "Over":
+                entry["correct"] = actual_total > line
+            elif lean == "Under":
+                entry["correct"] = actual_total < line
+            else:
+                entry["correct"] = None
+            PREDICTIONS_FILE.write_text(json.dumps(log, indent=2))
+            return True
+    return False
