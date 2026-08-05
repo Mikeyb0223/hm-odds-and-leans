@@ -133,7 +133,7 @@ with st.sidebar:
     )
     st.divider()
     show_update_status()
-    if st.button("🔄 Refresh Slate Now", use_container_width=True):
+    if st.button("🔄 Refresh Slate Now", width='stretch'):
         try:
             set_last_slate_update()
             st.success("Slate refresh timestamp updated")
@@ -288,7 +288,7 @@ elif page == "Batch View":
                     "Note": result.sample_note,
                 })
             df = pd.DataFrame(rows)
-            st.dataframe(df, use_container_width=True, hide_index=True)
+            st.dataframe(df, width='stretch', hide_index=True)
             st.success(f"Processed {len(rows)} games. Results also logged for learning.")
     else:
         st.info("No slate available.")
@@ -306,7 +306,7 @@ elif page == "Single Matchup":
         line = st.number_input("Current O/U Line", min_value=0.0, value=8.5, step=0.5)
 
     st.write("")
-    if st.button("Calculate Lean", type="primary", use_container_width=True):
+    if st.button("Calculate Lean", type="primary", width='stretch'):
         if not away or not home:
             st.warning("Enter both teams")
         else:
@@ -390,7 +390,7 @@ elif page == "Prediction History":
                      "over_pct", "under_pct", "lean", "actual_total", "correct"]
         cols = [c for c in preferred if c in df.columns] + [c for c in df.columns if c not in preferred]
         df = df[cols]
-        st.dataframe(df, use_container_width=True, hide_index=True)
+        st.dataframe(df, width='stretch', hide_index=True)
         st.caption(f"Showing {len(df)} prediction(s) from {start_date} to {end_date}")
 
         st.divider()
