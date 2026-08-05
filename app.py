@@ -155,18 +155,37 @@ def render_lean(result: LeanResult):
     elif result.lean == "Under":
         lean_class = "lean-under"
 
+    conf_color = {"High": "#00e676", "Medium": "#ffd740", "Low": "#ff8a65", "None": "#888"}.get(result.confidence, "#888")
+
     st.markdown(f"""
     <div class="lean-card">
         <div style="font-size:1.15rem;font-weight:600;margin-bottom:0.4rem;">
             {result.away_team} @ {result.home_team}
         </div>
         <div class="{lean_class}">{result.lean}</div>
-        <div style="margin-top:0.8rem;display:flex;gap:2rem;flex-wrap:wrap;">
+        <div style="margin-top:0.3rem;font-size:0.9rem;color:{conf_color};">
+            Confidence: {result.confidence}
+        </div>
+        <div style="margin-top:0.9rem;display:flex;gap:1.8rem;flex-wrap:wrap;">
             <div><div class="metric-label">Current Line</div><div style="font-size:1.2rem;">{result.current_line}</div></div>
             <div><div class="metric-label">N</div><div style="font-size:1.2rem;">{result.n}</div></div>
             <div><div class="metric-label">Avg Total</div><div style="font-size:1.2rem;">{result.avg_total}</div></div>
-            <div><div class="metric-label">Over %</div><div style="font-size:1.2rem;color:#00e676;">{result.over_pct}%</div></div>
-            <div><div class="metric-label">Under %</div><div style="font-size:1.2rem;color:#ff5252;">{result.under_pct}%</div></div>
+        </div>
+        <div style="margin-top:0.9rem;display:flex;gap:2rem;flex-wrap:wrap;">
+            <div>
+                <div class="metric-label">Raw Over / Under</div>
+                <div style="font-size:1.05rem;">
+                    <span style="color:#00e676;">{result.raw_over_pct}%</span> /
+                    <span style="color:#ff5252;">{result.raw_under_pct}%</span>
+                </div>
+            </div>
+            <div>
+                <div class="metric-label">Risk-Adjusted Over / Under</div>
+                <div style="font-size:1.15rem;font-weight:600;">
+                    <span style="color:#00e676;">{result.adjusted_over_pct}%</span> /
+                    <span style="color:#ff5252;">{result.adjusted_under_pct}%</span>
+                </div>
+            </div>
         </div>
         <div style="margin-top:0.6rem;color:#888;font-size:0.9rem;">{result.sample_note}</div>
     </div>
@@ -260,9 +279,12 @@ elif page == "Batch View":
                     "Line": result.current_line,
                     "N": result.n,
                     "Avg": result.avg_total,
-                    "Over %": result.over_pct,
-                    "Under %": result.under_pct,
+                    "Raw Over": result.raw_over_pct,
+                    "Raw Under": result.raw_under_pct,
+                    "Adj Over": result.adjusted_over_pct,
+                    "Adj Under": result.adjusted_under_pct,
                     "Lean": result.lean,
+                    "Confidence": result.confidence,
                     "Note": result.sample_note,
                 })
             df = pd.DataFrame(rows)
