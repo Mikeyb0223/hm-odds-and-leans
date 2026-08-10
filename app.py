@@ -31,9 +31,9 @@ from utils.calculator import calculate_lean, LeanResult
 from utils.data_store import (
     get_override, set_override, log_prediction,
     get_prediction_log, update_prediction_result,
-    get_meta, set_last_slate_update, set_last_full_refresh
+    get_meta,
 )
-from utils.scrapers import get_todays_mlb_slate
+from utils.refresh import deserialize_lean_result, refresh_daily_slate
 
 # ------------------------------------------------------------------
 # Modern styling
@@ -135,10 +135,10 @@ with st.sidebar:
     show_update_status()
     if st.button("🔄 Refresh Slate Now", width='stretch'):
         try:
-            set_last_slate_update()
-            st.success("Slate refresh timestamp updated")
+            daily_slate = refresh_daily_slate(force=True)
+            st.success(f"Slate refreshed for {len(daily_slate)} game(s)")
         except Exception:
-            st.warning("Could not write update timestamp (Cloud read-only)")
+            st.warning("Could not refresh today’s slate")
         st.rerun()
     st.divider()
     st.caption("v0.3.2 • Private")
@@ -192,7 +192,7 @@ def render_lean(result: LeanResult):
     """, unsafe_allow_html=True)
 
 
-def run_matchup(away: str, home: str, line: float) -> LeanResult:
+def run_matchup(away: str, home: str, line: float, should_log: bool = True) -> LeanResult:
     matchup_key = f"{away.strip()}@{home.strip()}".lower()
     try:
         override = get_override(matchup_key)
@@ -206,19 +206,26 @@ def run_matchup(away: str, home: str, line: float) -> LeanResult:
         current_line=line,
         historical_totals=totals,
     )
-    try:
-        log_prediction(
-            matchup=result.matchup,
-            line=result.current_line,
-            over_pct=result.over_pct,
-            under_pct=result.under_pct,
-            lean=result.lean,
-            n=result.n,
-            avg_total=result.avg_total,
-        )
-    except Exception:
-        pass
+    if should_log:
+        try:
+            log_prediction(
+                matchup=result.matchup,
+                line=result.current_line,
+                over_pct=result.raw_over_pct,
+                under_pct=result.raw_under_pct,
+                lean=result.lean,
+                n=result.n,
+                avg_total=result.avg_total,
+            )
+        except Exception:
+            pass
     return result
+
+
+try:
+    daily_slate = refresh_daily_slate()
+except Exception:
+    daily_slate = []
 
 
 # ------------------------------------------------------------------
@@ -234,22 +241,18 @@ if page == "Tonight's Slate":
     with col_b:
         if st.button("Refresh Now"):
             try:
-                set_last_slate_update()
+                daily_slate = refresh_daily_slate(force=True)
+                st.success(f"Slate refreshed for {len(daily_slate)} game(s)")
             except Exception:
-                pass
+                st.warning("Could not refresh today’s slate")
             st.rerun()
 
-    try:
-        slate = get_todays_mlb_slate()
-    except Exception:
-        slate = []
-
-    if not slate:
+    if not daily_slate:
         st.info("No games loaded.")
     else:
-        for game in slate:
+        for game in daily_slate:
+            result = deserialize_lean_result(game["result"])
             with st.expander(f"{game['away']} @ {game['home']}  •  O/U {game['line']}  •  {game['time']}", expanded=False):
-                result = run_matchup(game["away"], game["home"], game["line"])
                 render_lean(result)
                 if result.n == 0:
                     st.caption("No historical same-home/away data yet. Add it in Admin Panel.")
@@ -259,21 +262,12 @@ elif page == "Batch View":
     st.markdown('<div class="sub-header">Run leans on multiple games at once</div>', unsafe_allow_html=True)
 
     show_update_status()
-    try:
-        slate = get_todays_mlb_slate()
-    except Exception:
-        slate = []
-
-    if slate:
+    if daily_slate:
         st.write("Click the button below to calculate leans for the entire current slate.")
         if st.button("Run Full Slate", type="primary"):
-            try:
-                set_last_slate_update()
-            except Exception:
-                pass
             rows = []
-            for game in slate:
-                result = run_matchup(game["away"], game["home"], game["line"])
+            for game in daily_slate:
+                result = deserialize_lean_result(game["result"])
                 rows.append({
                     "Matchup": result.matchup,
                     "Line": result.current_line,
@@ -352,11 +346,10 @@ elif page == "Admin Panel":
     st.subheader("Daily / Full Refresh")
     if st.button("Mark Full Daily Refresh Complete"):
         try:
-            set_last_full_refresh()
-            set_last_slate_update()
-            st.success("Daily refresh timestamps updated")
+            daily_slate = refresh_daily_slate(force=True)
+            st.success(f"Daily refresh completed for {len(daily_slate)} game(s)")
         except Exception:
-            st.warning("Could not write timestamps")
+            st.warning("Could not complete daily refresh")
 
 elif page == "Prediction History":
     st.markdown('<div class="main-header">Prediction History</div>', unsafe_allow_html=True)
